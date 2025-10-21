@@ -43,8 +43,8 @@ export class uploader
 
   public init(
     context: ComponentFramework.Context<IInputs>,
-    notifyOutputChanged: () => void,
-    state: ComponentFramework.Dictionary,
+    _notifyOutputChanged: () => void,
+    _state: ComponentFramework.Dictionary,
     container: HTMLDivElement
   ) {
     this.Files = [];
@@ -157,20 +157,22 @@ export class uploader
     classname = "",
     childElements?: HTMLElement[]
   ): HTMLDivElement {
-    let _div: HTMLDivElement = document.createElement("div");
-    _div.id = divid;
-    classname ? (_div.className = classname) : "";
-    if (childElements != null && childElements?.length > 0) {
+    const div: HTMLDivElement = document.createElement("div");
+    div.id = divid;
+    if (classname) {
+      div.className = classname;
+    }
+    if (childElements && childElements.length > 0) {
       childElements.forEach((child) => {
-        _div.appendChild(child);
+        div.appendChild(child);
       });
     }
-    return _div;
+    return div;
   }
 
-  private handleBrowse = (e: any): void => {
+  private handleBrowse = (e: Event | DragEvent): void => {
     e.preventDefault();
-    const files = e.target.files || e.dataTransfer.files;
+    const files = (e as DragEvent).dataTransfer?.files || (e.target as HTMLInputElement).files;
 
     // Remove drag-over class
     const rightContainer = this.$id("right-container");
@@ -178,7 +180,7 @@ export class uploader
       rightContainer.classList.remove("drag-over");
     }
 
-    if (files.length > 0) {
+    if (files && files.length > 0) {
       this.addFiles(files);
     }
   };
@@ -368,7 +370,7 @@ export class uploader
     }
   }
 
-  private handleUpload = async (e: any): Promise<void> => {
+  private handleUpload = async (e: MouseEvent): Promise<void> => {
     e.preventDefault();
 
     const pendingFiles = this.Files.filter(f => f.status === UploadStatus.PENDING || f.status === UploadStatus.FAILED);
@@ -392,7 +394,7 @@ export class uploader
 
         this.updateFileStatus(fileNode.id, UploadStatus.COMPLETED, 100);
         successCount++;
-      } catch (error: any) {
+      } catch (error: unknown) {
         const errorMessage = this.parseError(error);
         this.updateFileStatus(fileNode.id, UploadStatus.FAILED, 0, errorMessage);
         failCount++;
@@ -444,10 +446,10 @@ export class uploader
     });
   }
 
-  private parseError(error: any): string {
+  private parseError(error: unknown): string {
     if (typeof error === 'string') return error;
 
-    if (error.message) {
+    if (error instanceof Error) {
       // Parse common D365 errors
       if (error.message.includes('Maximum file size')) {
         return 'File size exceeds limit';
@@ -461,15 +463,18 @@ export class uploader
       return error.message;
     }
 
+    if (error && typeof error === 'object' && 'message' in error) {
+      return String(error.message);
+    }
+
     return 'Upload failed';
   }
 
-  clearAttachments = (): void => {
-    const fileList = document.getElementById("catchedfileslist") as HTMLOListElement;
+  private clearAttachments = (): void => {
+    const fileList = this.$id("catchedfileslist") as HTMLOListElement;
     if (fileList) {
-      while (fileList.firstChild) {
-        fileList.removeChild(fileList.firstChild);
-      }
+      // Use modern approach to clear all children
+      fileList.innerHTML = '';
     }
     this.Files = [];
     const watermark = this.$id("watermarkdiv");
@@ -478,44 +483,58 @@ export class uploader
     }
   };
 
-  addAttachments = (file: AttachedFile, resolve: () => void, reject: (error: any) => void): void => {
-    const notesEntity: any = {};
-
-    let fileContent = file.fileContent;
-    fileContent = fileContent.substring(
-      fileContent.indexOf(",") + 1,
-      fileContent.length
+  private addAttachments = (file: AttachedFile, resolve: () => void, reject: (error: unknown) => void): void => {
+    // Remove base64 prefix (data:mime/type;base64,)
+    const base64Data = file.fileContent.substring(
+      file.fileContent.indexOf(",") + 1
     );
 
-    notesEntity["documentbody"] = fileContent;
-    notesEntity["filename"] = file.fileName;
-    notesEntity["filesize"] = file.fileSize;
-    notesEntity["mimetype"] = file.mimeType;
-    notesEntity["subject"] = file.fileName;
-    notesEntity["objecttypecode"] = this.entityReference.typeName;
-    notesEntity[
-      `objectid_${this.entityReference.typeName}@odata.bind`
-    ] = `/${this.CollectionNameFromLogicalName(
-      this.entityReference.typeName
-    )}(${this.entityReference.id})`;
+    const notesEntity: Record<string, string> = {
+      documentbody: base64Data,
+      filename: file.fileName,
+      filesize: file.fileSize.toString(),
+      mimetype: file.mimeType,
+      subject: file.fileName,
+      objecttypecode: this.entityReference.typeName,
+      [`objectid_${this.entityReference.typeName}@odata.bind`]:
+        `/${this.CollectionNameFromLogicalName(this.entityReference.typeName)}(${this.entityReference.id})`
+    };
 
     this._context.webAPI.createRecord("annotation", notesEntity).then(
-      (response: ComponentFramework.EntityReference) => {
+      () => {
         console.log(`Successfully uploaded: ${file.fileName}`);
         resolve();
       },
-      (errorResponse: any) => {
+      (errorResponse: unknown) => {
         console.error(`Failed to upload ${file.fileName}:`, errorResponse);
         reject(errorResponse);
       }
     );
   };
 
-  CollectionNameFromLogicalName = (entityLogicalName: string): string => {
-    if (entityLogicalName[entityLogicalName.length - 1] !== "s") {
-      return `${entityLogicalName}s`;
+  private CollectionNameFromLogicalName = (entityLogicalName: string): string => {
+    // Handle special pluralization cases for Dynamics 365 entities
+    const specialCases: Record<string, string> = {
+      'activity': 'activities',
+      'opportunity': 'opportunities',
+      'territory': 'territories'
+    };
+
+    // Check for special cases first
+    if (specialCases[entityLogicalName.toLowerCase()]) {
+      return specialCases[entityLogicalName.toLowerCase()];
+    }
+
+    // Standard pluralization rules
+    const lastChar = entityLogicalName[entityLogicalName.length - 1];
+    const lastTwoChars = entityLogicalName.slice(-2);
+
+    if (lastChar === 's' || lastChar === 'x' || lastChar === 'z' || lastTwoChars === 'ch' || lastTwoChars === 'sh') {
+      return `${entityLogicalName}es`;
+    } else if (lastChar === 'y' && !['a', 'e', 'i', 'o', 'u'].includes(entityLogicalName[entityLogicalName.length - 2])) {
+      return `${entityLogicalName.slice(0, -1)}ies`;
     } else {
-      return `${entityLogicalName}ies`;
+      return `${entityLogicalName}s`;
     }
   };
 
@@ -532,7 +551,7 @@ export class uploader
     return document.getElementById(id);
   };
 
-  private handleReset = (e: any): void => {
+  private handleReset = (e: MouseEvent): void => {
     e.preventDefault();
 
     const uploadingFiles = this.Files.filter(f => f.status === UploadStatus.UPLOADING);
