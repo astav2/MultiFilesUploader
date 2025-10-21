@@ -18,11 +18,13 @@
         "typeRoots": ["node_modules/@types"]
     },
     "include": [
-        "uploader2/**/*"
+        "src/**/*",
+        "uploader2/generated/**/*"
     ],
     "exclude": [
         "node_modules",
-        "uploader2/**/__tests__",
-        "uploader2/generated"
+        "tests",
+        "dist",
+        "out"
     ]
 }
