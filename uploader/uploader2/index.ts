@@ -467,7 +467,7 @@ export class uploader
   clearAttachments = (): void => {
     const fileList = document.getElementById("catchedfileslist") as HTMLOListElement;
     if (fileList) {
-      while (fileList.hasChildNodes()) {
+      while (fileList.firstChild) {
         fileList.removeChild(fileList.firstChild);
       }
     }
