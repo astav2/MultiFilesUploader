@@ -1,12 +1,17 @@
 import { IInputs, IOutputs } from "./generated/ManifestTypes";
-class EntityReference {
-  // id: string;
-  // typeName: string;
-  constructor(public typeName: string, public id: string) {
-    // this.id = id;
-    // this.typeName = typeName;
-  }
+
+// Enums for better type safety
+enum UploadStatus {
+  PENDING = 'pending',
+  UPLOADING = 'uploading',
+  COMPLETED = 'completed',
+  FAILED = 'failed'
 }
+
+class EntityReference {
+  constructor(public typeName: string, public id: string) {}
+}
+
 class AttachedFile implements ComponentFramework.FileObject {
   constructor(
     public annotationId: string,
@@ -20,12 +25,20 @@ class AttachedFile implements ComponentFramework.FileObject {
 interface FileNode {
   id: string;
   file: File;
+  status: UploadStatus;
+  progress: number;
+  error?: string;
+  element?: HTMLLIElement;
 }
+
 export class uploader
   implements ComponentFramework.StandardControl<IInputs, IOutputs> {
   private Files: FileNode[] = [];
   private entityReference: EntityReference;
   private _context: ComponentFramework.Context<IInputs>;
+  private _notificationContainer: HTMLDivElement | null = null;
+  private _fileCounter: number = 0;
+
   constructor() {}
 
   public init(
@@ -43,24 +56,57 @@ export class uploader
     const UploadForm = this.CreateFormUploadDiv();
     container.appendChild(UploadForm);
   }
+
   private CreateFormUploadDiv = (): HTMLDivElement => {
     const UploadForm = document.createElement("div");
+
+    // Create notification container for toast messages
+    this._notificationContainer = document.createElement("div");
+    this._notificationContainer.id = "notification-container";
+    this._notificationContainer.className = "notification-container";
+    this._notificationContainer.setAttribute("role", "alert");
+    this._notificationContainer.setAttribute("aria-live", "polite");
+    UploadForm.appendChild(this._notificationContainer);
+
     const UploadLabel = document.createElement("label");
     UploadLabel.htmlFor = "file-upload";
     UploadLabel.id = "lbl-file-upload";
     UploadLabel.innerText = "Choose Files to Upload";
+    UploadLabel.setAttribute("role", "button");
+    UploadLabel.setAttribute("aria-label", "Choose files to upload");
+    UploadLabel.setAttribute("tabindex", "0");
+
+    // Add keyboard support for label
+    UploadLabel.addEventListener("keydown", (e: KeyboardEvent) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        this.$id("file-upload")?.click();
+      }
+    });
+
     const UploadInput = document.createElement("input");
     UploadInput.id = "file-upload";
     UploadInput.type = "file";
     UploadInput.multiple = true;
+    UploadInput.setAttribute("aria-label", "File upload input");
     UploadInput.addEventListener("change", this.handleBrowse);
-    const DragDiv = document.createElement("Div");
+
+    const DragDiv = document.createElement("div");
     DragDiv.id = "watermarkdiv";
     DragDiv.className = "watermarkdiv";
-    DragDiv.innerText = "or drop files here...";
+    DragDiv.innerHTML = `
+      <div class="watermark-content">
+        <svg class="upload-icon" viewBox="0 0 24 24" width="48" height="48">
+          <path fill="currentColor" d="M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z"/>
+        </svg>
+        <p>or drop files here...</p>
+      </div>
+    `;
 
     const catchedfileslist = document.createElement("ol");
     catchedfileslist.id = "catchedfileslist";
+    catchedfileslist.setAttribute("aria-label", "Selected files list");
+
     let fileCatcher = this.createDiv("files-catcher", "files", [
       catchedfileslist,
     ]);
@@ -72,12 +118,16 @@ export class uploader
 
     const UploadButton = document.createElement("button");
     UploadButton.innerText = "Upload";
-    UploadButton.className = "buttons";
+    UploadButton.className = "buttons upload-button";
+    UploadButton.setAttribute("aria-label", "Upload selected files");
     UploadButton.addEventListener("click", this.handleUpload);
+
     const ClearButton = document.createElement("button");
     ClearButton.innerText = "Reset";
-    ClearButton.className = "buttons";
+    ClearButton.className = "buttons reset-button";
+    ClearButton.setAttribute("aria-label", "Clear all selected files");
     ClearButton.addEventListener("click", this.handleReset);
+
     const leftDiv = this.createDiv("left-container", "left-container", [
       UploadLabel,
       UploadInput,
@@ -89,21 +139,19 @@ export class uploader
       filesHolder,
     ]);
     rightDiv.addEventListener("dragover", this.FileDragHover);
-    rightDiv.addEventListener("dragleave", this.FileDragHover);
+    rightDiv.addEventListener("dragleave", this.FileDragLeave);
     rightDiv.addEventListener("drop", this.handleBrowse);
+    rightDiv.setAttribute("aria-label", "Drag and drop zone");
+
     const mainContainer = this.createDiv("main-container", "main-container", [
       leftDiv,
       rightDiv,
     ]);
     UploadForm.appendChild(mainContainer);
 
-    // UploadForm.appendChild(UploadLabel);
-    // UploadForm.appendChild(UploadInput);
-    // UploadForm.appendChild(DragDiv);
-    // UploadForm.appendChild(UploadButton);
-    // UploadForm.appendChild(ClearButton);
     return UploadForm;
   };
+
   private createDiv(
     divid: string,
     classname = "",
@@ -116,168 +164,465 @@ export class uploader
       childElements.forEach((child) => {
         _div.appendChild(child);
       });
-    } // return crLableNInput();
+    }
     return _div;
   }
 
-  //
   private handleBrowse = (e: any): void => {
     e.preventDefault();
-    console.log("handleBrowse");
-    console.log(e);
-    var files = e.target.files || e.dataTransfer.files;
+    const files = e.target.files || e.dataTransfer.files;
+
+    // Remove drag-over class
+    const rightContainer = this.$id("right-container");
+    if (rightContainer) {
+      rightContainer.classList.remove("drag-over");
+    }
+
     if (files.length > 0) {
       this.addFiles(files);
     }
   };
-  addFiles(files: FileList) {
-    var counter = this.Files.length;
+
+  private addFiles(files: FileList): void {
+    const counter = this.Files.length;
     if (counter > 0 || files.length > 0) {
       const filesDiv = this.$id("watermarkdiv") as HTMLDivElement;
-      filesDiv.style.display = "none";
+      if (filesDiv) {
+        filesDiv.style.display = "none";
+      }
     }
+
     const fileList = this.$id("catchedfileslist") as HTMLOListElement;
-    for (var i = 0; i < files.length; i++) {
-      counter++;
-      let nodetype = {} as FileNode;
-      nodetype.id = "progress" + counter;
-      nodetype.file = files[i];
-      var fileNode = document.createElement("li");
-      fileNode.className = "fileNode";
-      const text = document.createTextNode(files[i].name);
-      fileNode.appendChild(text);
-      fileList.appendChild(fileNode);
-      //fileNode.className = "individual-file";
-      //this.$id("files-catcher").appendChild(fileNode);
-      this.Files[this.Files.length] = nodetype;
+    if (!fileList) return;
+
+    for (let i = 0; i < files.length; i++) {
+      this._fileCounter++;
+      const file = files[i];
+
+      let fileNode: FileNode = {
+        id: "file-" + this._fileCounter,
+        file: file,
+        status: UploadStatus.PENDING,
+        progress: 0
+      };
+
+      const fileElement = this.createFileElement(fileNode);
+      fileNode.element = fileElement;
+      fileList.appendChild(fileElement);
+
+      this.Files.push(fileNode);
+    }
+
+    this.showNotification(`${files.length} file(s) added`, 'success');
+  }
+
+  private createFileElement(fileNode: FileNode): HTMLLIElement {
+    const li = document.createElement("li");
+    li.className = "fileNode";
+    li.id = fileNode.id;
+    li.setAttribute("role", "listitem");
+    li.setAttribute("aria-label", `${fileNode.file.name}, ${this.formatFileSize(fileNode.file.size)}`);
+
+    const fileInfo = document.createElement("div");
+    fileInfo.className = "file-info";
+
+    const fileName = document.createElement("span");
+    fileName.className = "file-name";
+    fileName.textContent = fileNode.file.name;
+    fileName.title = fileNode.file.name;
+
+    const fileSize = document.createElement("span");
+    fileSize.className = "file-size";
+    fileSize.textContent = this.formatFileSize(fileNode.file.size);
+
+    const fileStatus = document.createElement("div");
+    fileStatus.className = "file-status-container";
+
+    const progressBar = document.createElement("div");
+    progressBar.className = "progress-bar";
+    progressBar.innerHTML = `
+      <div class="progress-fill" style="width: 0%"></div>
+    `;
+    progressBar.style.display = "none";
+
+    const statusIcon = document.createElement("span");
+    statusIcon.className = "status-icon";
+    statusIcon.setAttribute("aria-label", "File status");
+
+    fileStatus.appendChild(progressBar);
+    fileStatus.appendChild(statusIcon);
+
+    const removeButton = document.createElement("button");
+    removeButton.className = "remove-file-btn";
+    removeButton.innerHTML = `
+      <svg viewBox="0 0 24 24" width="16" height="16">
+        <path fill="currentColor" d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+      </svg>
+    `;
+    removeButton.setAttribute("aria-label", `Remove ${fileNode.file.name}`);
+    removeButton.title = "Remove file";
+    removeButton.addEventListener("click", () => this.removeFile(fileNode.id));
+
+    fileInfo.appendChild(fileName);
+    fileInfo.appendChild(fileSize);
+
+    li.appendChild(fileInfo);
+    li.appendChild(fileStatus);
+    li.appendChild(removeButton);
+
+    return li;
+  }
+
+  private formatFileSize(bytes: number): string {
+    if (bytes === 0) return '0 Bytes';
+    const k = 1024;
+    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return Math.round((bytes / Math.pow(k, i)) * 100) / 100 + ' ' + sizes[i];
+  }
+
+  private removeFile(fileId: string): void {
+    const index = this.Files.findIndex(f => f.id === fileId);
+    if (index === -1) return;
+
+    const fileNode = this.Files[index];
+
+    // Don't allow removal if upload is in progress
+    if (fileNode.status === UploadStatus.UPLOADING) {
+      this.showNotification('Cannot remove file while uploading', 'error');
+      return;
+    }
+
+    // Remove from DOM
+    if (fileNode.element && fileNode.element.parentNode) {
+      fileNode.element.parentNode.removeChild(fileNode.element);
+    }
+
+    // Remove from array
+    this.Files.splice(index, 1);
+
+    // Show watermark if no files
+    if (this.Files.length === 0) {
+      const watermark = this.$id("watermarkdiv");
+      if (watermark) {
+        watermark.style.display = "block";
+      }
+    }
+
+    this.showNotification('File removed', 'info');
+  }
+
+  private updateFileStatus(fileId: string, status: UploadStatus, progress: number = 0, error?: string): void {
+    const fileNode = this.Files.find(f => f.id === fileId);
+    if (!fileNode || !fileNode.element) return;
+
+    fileNode.status = status;
+    fileNode.progress = progress;
+    fileNode.error = error;
+
+    const element = fileNode.element;
+    const progressBar = element.querySelector('.progress-bar') as HTMLDivElement;
+    const progressFill = element.querySelector('.progress-fill') as HTMLDivElement;
+    const statusIcon = element.querySelector('.status-icon') as HTMLSpanElement;
+
+    // Update element class
+    element.className = `fileNode file-${status}`;
+
+    // Update progress bar
+    if (status === UploadStatus.UPLOADING) {
+      if (progressBar) progressBar.style.display = "block";
+      if (progressFill) progressFill.style.width = `${progress}%`;
+    } else {
+      if (progressBar) progressBar.style.display = "none";
+    }
+
+    // Update status icon
+    if (statusIcon) {
+      switch (status) {
+        case UploadStatus.COMPLETED:
+          statusIcon.innerHTML = `
+            <svg viewBox="0 0 24 24" width="20" height="20">
+              <path fill="#107c10" d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
+            </svg>
+          `;
+          statusIcon.setAttribute("aria-label", "Upload completed");
+          break;
+        case UploadStatus.FAILED:
+          statusIcon.innerHTML = `
+            <svg viewBox="0 0 24 24" width="20" height="20">
+              <path fill="#d13438" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
+            </svg>
+          `;
+          statusIcon.setAttribute("aria-label", `Upload failed: ${error || 'Unknown error'}`);
+          statusIcon.title = error || 'Upload failed';
+          break;
+        case UploadStatus.UPLOADING:
+          statusIcon.innerHTML = `
+            <div class="spinner"></div>
+          `;
+          statusIcon.setAttribute("aria-label", `Uploading: ${progress}%`);
+          break;
+        default:
+          statusIcon.innerHTML = '';
+      }
     }
   }
-  //handles post call to CRM
-  private handleUpload = (e: any): void => {
-    debugger;
-    console.log("handleUpload");
-    console.log(e);
-    let files = this.Files;
-    const valid = files && files.length > 0;
-    if (!valid) {
-      alert("Please select a file!");
+
+  private handleUpload = async (e: any): Promise<void> => {
+    e.preventDefault();
+
+    const pendingFiles = this.Files.filter(f => f.status === UploadStatus.PENDING || f.status === UploadStatus.FAILED);
+
+    if (pendingFiles.length === 0) {
+      this.showNotification('No files to upload', 'warning');
       return;
-    } else {
-      for (let i = 0; i < files.length; i++) {
-        const file = files ? files[i].file : "";
-        if (file !== "") {
-          this.toBase64String(file, (file: File, text: string) => {
-            const type = file.type;
-            // this.renderToPlayer(text, type);
-            let notesEntity = new AttachedFile(
-              "",
-              file.name,
-              type,
-              text,
-              file.size
-            );
-            this.addAttachments(notesEntity);
-          });
-        }
+    }
+
+    let successCount = 0;
+    let failCount = 0;
+
+    for (const fileNode of pendingFiles) {
+      try {
+        this.updateFileStatus(fileNode.id, UploadStatus.UPLOADING, 0);
+
+        // Simulate progress (since Web API doesn't provide real progress)
+        this.simulateProgress(fileNode.id);
+
+        await this.uploadFile(fileNode);
+
+        this.updateFileStatus(fileNode.id, UploadStatus.COMPLETED, 100);
+        successCount++;
+      } catch (error: any) {
+        const errorMessage = this.parseError(error);
+        this.updateFileStatus(fileNode.id, UploadStatus.FAILED, 0, errorMessage);
+        failCount++;
       }
-      debugger;
-      alert(`uploaded ${files.length} number of files as attachments`);
-      this.clearAttachments();
+    }
+
+    // Show summary notification
+    if (successCount > 0 && failCount === 0) {
+      this.showNotification(`Successfully uploaded ${successCount} file(s)`, 'success');
+    } else if (successCount > 0 && failCount > 0) {
+      this.showNotification(`Uploaded ${successCount} file(s), ${failCount} failed`, 'warning');
+    } else {
+      this.showNotification(`Failed to upload ${failCount} file(s)`, 'error');
     }
   };
+
+  private simulateProgress(fileId: string): void {
+    const intervals = [20, 40, 60, 80];
+    let index = 0;
+
+    const intervalId = setInterval(() => {
+      if (index < intervals.length) {
+        const fileNode = this.Files.find(f => f.id === fileId);
+        if (fileNode && fileNode.status === UploadStatus.UPLOADING) {
+          this.updateFileStatus(fileId, UploadStatus.UPLOADING, intervals[index]);
+          index++;
+        } else {
+          clearInterval(intervalId);
+        }
+      } else {
+        clearInterval(intervalId);
+      }
+    }, 200);
+  }
+
+  private uploadFile(fileNode: FileNode): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.toBase64String(fileNode.file, (file: File, text: string) => {
+        const type = file.type;
+        let notesEntity = new AttachedFile(
+          "",
+          file.name,
+          type,
+          text,
+          file.size
+        );
+        this.addAttachments(notesEntity, resolve, reject);
+      });
+    });
+  }
+
+  private parseError(error: any): string {
+    if (typeof error === 'string') return error;
+
+    if (error.message) {
+      // Parse common D365 errors
+      if (error.message.includes('Maximum file size')) {
+        return 'File size exceeds limit';
+      }
+      if (error.message.includes('permission') || error.message.includes('privilege')) {
+        return 'Permission denied';
+      }
+      if (error.message.includes('network') || error.message.includes('timeout')) {
+        return 'Network error';
+      }
+      return error.message;
+    }
+
+    return 'Upload failed';
+  }
+
   clearAttachments = (): void => {
-    const fileList = document.getElementById("catchedfileslist") as any;
+    const fileList = document.getElementById("catchedfileslist") as HTMLOListElement;
     if (fileList) {
       while (fileList.hasChildNodes()) {
         fileList.removeChild(fileList.firstChild);
       }
     }
     this.Files = [];
-    this.$id("watermarkdiv").style.display = "block";
+    const watermark = this.$id("watermarkdiv");
+    if (watermark) {
+      watermark.style.display = "block";
+    }
   };
-  addAttachments = (file: AttachedFile): void => {
-    debugger;
-    var notesEntity: any = {};
-    console.log(file);
-    var fileContent = file.fileContent;
+
+  addAttachments = (file: AttachedFile, resolve: () => void, reject: (error: any) => void): void => {
+    const notesEntity: any = {};
+
+    let fileContent = file.fileContent;
     fileContent = fileContent.substring(
       fileContent.indexOf(",") + 1,
       fileContent.length
     );
+
     notesEntity["documentbody"] = fileContent;
     notesEntity["filename"] = file.fileName;
     notesEntity["filesize"] = file.fileSize;
     notesEntity["mimetype"] = file.mimeType;
     notesEntity["subject"] = file.fileName;
-    // notesEntity["notetext"] = "Attachments uploaded via PCF uploader";
     notesEntity["objecttypecode"] = this.entityReference.typeName;
     notesEntity[
       `objectid_${this.entityReference.typeName}@odata.bind`
     ] = `/${this.CollectionNameFromLogicalName(
       this.entityReference.typeName
     )}(${this.entityReference.id})`;
-    let thisRef = this;
 
-    // Invoke the Web API to creat the new record
     this._context.webAPI.createRecord("annotation", notesEntity).then(
-      function (response: ComponentFramework.EntityReference) {
-        // Callback method for successful creation of new record
-        console.log(response);
-
-        // Get the ID of the new record created
-        notesEntity["annotationId"] = response.id;
-        notesEntity["fileContent"] = file.fileContent;
-        notesEntity["fileName"] = notesEntity["filename"];
-        //this.renderToPlayer(file.fileContent, file.mimeType);
-        console.log(`Uploaded !!${file.fileName}`);
+      (response: ComponentFramework.EntityReference) => {
+        console.log(`Successfully uploaded: ${file.fileName}`);
+        resolve();
       },
-      function (errorResponse: any) {
-        // Error handling code here - record failed to be created
-        console.log(errorResponse);
-        alert("Unable to uploaded video!!");
+      (errorResponse: any) => {
+        console.error(`Failed to upload ${file.fileName}:`, errorResponse);
+        reject(errorResponse);
       }
     );
   };
+
   CollectionNameFromLogicalName = (entityLogicalName: string): string => {
-    if (entityLogicalName[entityLogicalName.length - 1] != "s") {
+    if (entityLogicalName[entityLogicalName.length - 1] !== "s") {
       return `${entityLogicalName}s`;
     } else {
       return `${entityLogicalName}ies`;
     }
   };
+
   private toBase64String = (
     file: File,
     successFn: (file: File, body: string) => void
-  ) => {
+  ): void => {
     const reader = new FileReader();
     reader.readAsDataURL(file);
     reader.onload = () => successFn(file, reader.result as string);
-    console.log(reader.result);
-    return reader.result;
-  };
-  private $id = (id: string): any => {
-    return document.getElementById(id);
-  };
-  //handles clearing all the uploaded files
-  private handleReset = (e: any): void => {
-    console.log("handleReset");
-    console.log(e);
-    this.clearAttachments();
   };
 
-  private FileDragHover = (e: any): void => {
+  private $id = (id: string): HTMLElement | null => {
+    return document.getElementById(id);
+  };
+
+  private handleReset = (e: any): void => {
+    e.preventDefault();
+
+    const uploadingFiles = this.Files.filter(f => f.status === UploadStatus.UPLOADING);
+    if (uploadingFiles.length > 0) {
+      this.showNotification('Cannot reset while files are uploading', 'warning');
+      return;
+    }
+
+    this.clearAttachments();
+    this.showNotification('All files cleared', 'info');
+  };
+
+  private FileDragHover = (e: DragEvent): void => {
     e.stopPropagation();
     e.preventDefault();
-    // e.target.className = e.type == "dragover" ? "hover" : "";
-    console.log("dragover", e);
+
+    const rightContainer = this.$id("right-container");
+    if (rightContainer && e.type === "dragover") {
+      rightContainer.classList.add("drag-over");
+    }
   };
+
+  private FileDragLeave = (e: DragEvent): void => {
+    e.stopPropagation();
+    e.preventDefault();
+
+    const rightContainer = this.$id("right-container");
+    if (rightContainer) {
+      rightContainer.classList.remove("drag-over");
+    }
+  };
+
+  private showNotification(message: string, type: 'success' | 'error' | 'warning' | 'info'): void {
+    if (!this._notificationContainer) return;
+
+    const notification = document.createElement("div");
+    notification.className = `notification notification-${type}`;
+    notification.setAttribute("role", "alert");
+
+    const icon = this.getNotificationIcon(type);
+    const text = document.createElement("span");
+    text.textContent = message;
+
+    notification.innerHTML = icon;
+    notification.appendChild(text);
+
+    this._notificationContainer.appendChild(notification);
+
+    // Animate in
+    setTimeout(() => {
+      notification.classList.add("notification-show");
+    }, 10);
+
+    // Remove after 4 seconds
+    setTimeout(() => {
+      notification.classList.remove("notification-show");
+      setTimeout(() => {
+        if (notification.parentNode) {
+          notification.parentNode.removeChild(notification);
+        }
+      }, 300);
+    }, 4000);
+  }
+
+  private getNotificationIcon(type: string): string {
+    switch (type) {
+      case 'success':
+        return `<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>`;
+      case 'error':
+        return `<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>`;
+      case 'warning':
+        return `<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>`;
+      case 'info':
+        return `<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>`;
+      default:
+        return '';
+    }
+  }
+
   public updateView(context: ComponentFramework.Context<IInputs>): void {
-    // Add code to update control view
+    // Update context if needed
+    this._context = context;
   }
 
   public getOutputs(): IOutputs {
     return {};
   }
 
-  public destroy(): void {}
+  public destroy(): void {
+    // Cleanup if needed
+    this.Files = [];
+  }
 }
