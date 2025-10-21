@@ -2,8 +2,19 @@
 
 // Mock FileReader for file upload tests
 global.FileReader = class FileReader {
+  constructor() {
+    this.onload = null;
+    this.result = null;
+  }
+
   readAsDataURL(file) {
-    this.onload({ target: { result: 'data:text/plain;base64,dGVzdA==' } });
+    // Simulate async behavior
+    setTimeout(() => {
+      this.result = 'data:text/plain;base64,dGVzdA==';
+      if (this.onload) {
+        this.onload({ target: { result: this.result } });
+      }
+    }, 0);
   }
 };
 
@@ -23,3 +34,39 @@ expect.extend({
     };
   }
 });
+
+// Polyfill for DataTransfer (not available in jsdom)
+if (typeof DataTransfer === 'undefined') {
+  class MockDataTransfer {
+    constructor() {
+      this._files = [];
+      this.items = {
+        add: (file) => {
+          this._files.push(file);
+        }
+      };
+    }
+
+    get files() {
+      // Create a FileList-like object
+      const fileList = Object.assign(this._files, {
+        item: (index) => this._files[index] || null,
+        length: this._files.length
+      });
+      Object.setPrototypeOf(fileList, FileList.prototype);
+      return fileList;
+    }
+  }
+  global.DataTransfer = MockDataTransfer;
+}
+
+// Polyfill for DragEvent (not available in jsdom)
+if (typeof DragEvent === 'undefined') {
+  class MockDragEvent extends Event {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.dataTransfer = init.dataTransfer || null;
+    }
+  }
+  global.DragEvent = MockDragEvent;
+}
