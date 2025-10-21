@@ -1,283 +1,248 @@
+/**
+ * Multi-File Uploader PCF Control
+ * Main entry point that orchestrates all components and services
+ */
 import { IInputs, IOutputs } from "./generated/ManifestTypes";
-class EntityReference {
-  // id: string;
-  // typeName: string;
-  constructor(public typeName: string, public id: string) {
-    // this.id = id;
-    // this.typeName = typeName;
-  }
-}
-class AttachedFile implements ComponentFramework.FileObject {
-  constructor(
-    public annotationId: string,
-    public fileName: string,
-    public mimeType: string,
-    public fileContent: string,
-    public fileSize: number
-  ) {}
-}
+import { EntityReference, UploadStatus } from './types';
+import { NotificationManager, FileListManager, DropZoneManager } from './components';
+import { WebAPIService, FileUploadService } from './services';
+import { getElementById } from './utils';
 
-interface FileNode {
-  id: string;
-  file: File;
-}
-export class uploader
-  implements ComponentFramework.StandardControl<IInputs, IOutputs> {
-  private Files: FileNode[] = [];
+export class uploader implements ComponentFramework.StandardControl<IInputs, IOutputs> {
   private entityReference: EntityReference;
-  private _context: ComponentFramework.Context<IInputs>;
-  constructor() {}
+
+  // Component managers
+  private notificationManager: NotificationManager;
+  private fileListManager: FileListManager;
+  private dropZoneManager: DropZoneManager;
+
+  // Services
+  private webAPIService: WebAPIService;
+  private fileUploadService: FileUploadService;
+
+  constructor() {
+    this.notificationManager = new NotificationManager();
+    this.fileListManager = new FileListManager(
+      (message, type) => this.notificationManager.show(message, type)
+    );
+    this.dropZoneManager = new DropZoneManager();
+  }
 
   public init(
     context: ComponentFramework.Context<IInputs>,
-    notifyOutputChanged: () => void,
-    state: ComponentFramework.Dictionary,
+    _notifyOutputChanged: () => void,
+    _state: ComponentFramework.Dictionary,
     container: HTMLDivElement
-  ) {
-    this.Files = [];
-    this._context = context;
+  ): void {
     this.entityReference = new EntityReference(
       (<any>context).page.entityTypeName,
       (<any>context).page.entityId
     );
-    const UploadForm = this.CreateFormUploadDiv();
-    container.appendChild(UploadForm);
+
+    // Initialize services
+    this.webAPIService = new WebAPIService(context);
+    this.fileUploadService = new FileUploadService(
+      this.webAPIService,
+      (fileId, status, progress, error) => {
+        this.fileListManager.updateFileStatus(fileId, status, progress, error);
+      }
+    );
+
+    // Create and append UI
+    const uploadForm = this.createUploadForm();
+    container.appendChild(uploadForm);
+
+    // Initialize managers
+    this.notificationManager.init(uploadForm);
+    const fileList = getElementById("catchedfileslist") as HTMLOListElement;
+    const watermark = getElementById("watermarkdiv") as HTMLElement;
+    this.fileListManager.init(fileList, watermark);
+
+    const rightContainer = getElementById("right-container") as HTMLElement;
+    this.dropZoneManager.init(rightContainer, this.handleFilesDrop.bind(this));
   }
-  private CreateFormUploadDiv = (): HTMLDivElement => {
-    const UploadForm = document.createElement("div");
-    const UploadLabel = document.createElement("label");
-    UploadLabel.htmlFor = "file-upload";
-    UploadLabel.id = "lbl-file-upload";
-    UploadLabel.innerText = "Choose Files to Upload";
-    const UploadInput = document.createElement("input");
-    UploadInput.id = "file-upload";
-    UploadInput.type = "file";
-    UploadInput.multiple = true;
-    UploadInput.addEventListener("change", this.handleBrowse);
-    const DragDiv = document.createElement("Div");
-    DragDiv.id = "watermarkdiv";
-    DragDiv.className = "watermarkdiv";
-    DragDiv.innerText = "or drop files here...";
 
-    const catchedfileslist = document.createElement("ol");
-    catchedfileslist.id = "catchedfileslist";
-    let fileCatcher = this.createDiv("files-catcher", "files", [
-      catchedfileslist,
-    ]);
+  /**
+   * Create the main upload form UI
+   */
+  private createUploadForm(): HTMLDivElement {
+    const uploadForm = document.createElement("div");
 
-    const filesHolder = this.createDiv("file-holder", "", [
-      DragDiv,
-      fileCatcher,
-    ]);
+    // File input label (acts as button)
+    const uploadLabel = document.createElement("label");
+    uploadLabel.htmlFor = "file-upload";
+    uploadLabel.id = "lbl-file-upload";
+    uploadLabel.innerText = "Choose Files to Upload";
+    uploadLabel.setAttribute("role", "button");
+    uploadLabel.setAttribute("aria-label", "Choose files to upload");
+    uploadLabel.setAttribute("tabindex", "0");
+    uploadLabel.addEventListener("keydown", this.handleLabelKeydown.bind(this));
 
-    const UploadButton = document.createElement("button");
-    UploadButton.innerText = "Upload";
-    UploadButton.className = "buttons";
-    UploadButton.addEventListener("click", this.handleUpload);
-    const ClearButton = document.createElement("button");
-    ClearButton.innerText = "Reset";
-    ClearButton.className = "buttons";
-    ClearButton.addEventListener("click", this.handleReset);
+    // File input (hidden)
+    const uploadInput = document.createElement("input");
+    uploadInput.id = "file-upload";
+    uploadInput.type = "file";
+    uploadInput.multiple = true;
+    uploadInput.setAttribute("aria-label", "File upload input");
+    uploadInput.addEventListener("change", this.handleBrowse.bind(this));
+
+    // Drop zone watermark
+    const dragDiv = document.createElement("div");
+    dragDiv.id = "watermarkdiv";
+    dragDiv.className = "watermarkdiv";
+    dragDiv.innerHTML = `
+      <div class="watermark-content">
+        <svg class="upload-icon" viewBox="0 0 24 24" width="48" height="48">
+          <path fill="currentColor" d="M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z"/>
+        </svg>
+        <p>or drop files here...</p>
+      </div>
+    `;
+
+    // File list
+    const fileList = document.createElement("ol");
+    fileList.id = "catchedfileslist";
+    fileList.setAttribute("aria-label", "Selected files list");
+
+    const fileCatcher = this.createDiv("files-catcher", "files", [fileList]);
+    const filesHolder = this.createDiv("file-holder", "", [dragDiv, fileCatcher]);
+
+    // Upload button
+    const uploadButton = document.createElement("button");
+    uploadButton.innerText = "Upload";
+    uploadButton.className = "buttons upload-button";
+    uploadButton.setAttribute("aria-label", "Upload selected files");
+    uploadButton.addEventListener("click", this.handleUpload.bind(this));
+
+    // Reset button
+    const resetButton = document.createElement("button");
+    resetButton.innerText = "Reset";
+    resetButton.className = "buttons reset-button";
+    resetButton.setAttribute("aria-label", "Clear all selected files");
+    resetButton.addEventListener("click", this.handleReset.bind(this));
+
+    // Left container (controls)
     const leftDiv = this.createDiv("left-container", "left-container", [
-      UploadLabel,
-      UploadInput,
-      UploadButton,
-      ClearButton,
+      uploadLabel,
+      uploadInput,
+      uploadButton,
+      resetButton,
     ]);
 
-    const rightDiv = this.createDiv("right-container", "right-container", [
-      filesHolder,
-    ]);
-    rightDiv.addEventListener("dragover", this.FileDragHover);
-    rightDiv.addEventListener("dragleave", this.FileDragHover);
-    rightDiv.addEventListener("drop", this.handleBrowse);
+    // Right container (drop zone)
+    const rightDiv = this.createDiv("right-container", "right-container", [filesHolder]);
+    rightDiv.setAttribute("aria-label", "Drag and drop zone");
+
+    // Main container
     const mainContainer = this.createDiv("main-container", "main-container", [
       leftDiv,
       rightDiv,
     ]);
-    UploadForm.appendChild(mainContainer);
 
-    // UploadForm.appendChild(UploadLabel);
-    // UploadForm.appendChild(UploadInput);
-    // UploadForm.appendChild(DragDiv);
-    // UploadForm.appendChild(UploadButton);
-    // UploadForm.appendChild(ClearButton);
-    return UploadForm;
-  };
+    uploadForm.appendChild(mainContainer);
+    return uploadForm;
+  }
+
+  /**
+   * Helper to create div elements
+   */
   private createDiv(
-    divid: string,
-    classname = "",
+    divId: string,
+    className = "",
     childElements?: HTMLElement[]
   ): HTMLDivElement {
-    let _div: HTMLDivElement = document.createElement("div");
-    _div.id = divid;
-    classname ? (_div.className = classname) : "";
-    if (childElements != null && childElements?.length > 0) {
-      childElements.forEach((child) => {
-        _div.appendChild(child);
-      });
-    } // return crLableNInput();
-    return _div;
+    const div = document.createElement("div");
+    div.id = divId;
+    if (className) {
+      div.className = className;
+    }
+    if (childElements && childElements.length > 0) {
+      childElements.forEach((child) => div.appendChild(child));
+    }
+    return div;
   }
 
-  //
-  private handleBrowse = (e: any): void => {
-    e.preventDefault();
-    console.log("handleBrowse");
-    console.log(e);
-    var files = e.target.files || e.dataTransfer.files;
-    if (files.length > 0) {
-      this.addFiles(files);
-    }
-  };
-  addFiles(files: FileList) {
-    var counter = this.Files.length;
-    if (counter > 0 || files.length > 0) {
-      const filesDiv = this.$id("watermarkdiv") as HTMLDivElement;
-      filesDiv.style.display = "none";
-    }
-    const fileList = this.$id("catchedfileslist") as HTMLOListElement;
-    for (var i = 0; i < files.length; i++) {
-      counter++;
-      let nodetype = {} as FileNode;
-      nodetype.id = "progress" + counter;
-      nodetype.file = files[i];
-      var fileNode = document.createElement("li");
-      fileNode.className = "fileNode";
-      const text = document.createTextNode(files[i].name);
-      fileNode.appendChild(text);
-      fileList.appendChild(fileNode);
-      //fileNode.className = "individual-file";
-      //this.$id("files-catcher").appendChild(fileNode);
-      this.Files[this.Files.length] = nodetype;
+  /**
+   * Handle keyboard navigation on label
+   */
+  private handleLabelKeydown(e: KeyboardEvent): void {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      getElementById("file-upload")?.click();
     }
   }
-  //handles post call to CRM
-  private handleUpload = (e: any): void => {
-    debugger;
-    console.log("handleUpload");
-    console.log(e);
-    let files = this.Files;
-    const valid = files && files.length > 0;
-    if (!valid) {
-      alert("Please select a file!");
+
+  /**
+   * Handle file browse (input change)
+   */
+  private handleBrowse(e: Event): void {
+    e.preventDefault();
+    const files = (e.target as HTMLInputElement).files;
+    if (files && files.length > 0) {
+      this.fileListManager.addFiles(files);
+    }
+  }
+
+  /**
+   * Handle files dropped in drop zone
+   */
+  private handleFilesDrop(files: FileList): void {
+    this.fileListManager.addFiles(files);
+  }
+
+  /**
+   * Handle upload button click
+   */
+  private async handleUpload(e: MouseEvent): Promise<void> {
+    e.preventDefault();
+
+    const pendingFiles = this.fileListManager.getFilesByStatus(UploadStatus.PENDING)
+      .concat(this.fileListManager.getFilesByStatus(UploadStatus.FAILED));
+
+    if (pendingFiles.length === 0) {
+      this.notificationManager.show('No files to upload', 'warning');
       return;
-    } else {
-      for (let i = 0; i < files.length; i++) {
-        const file = files ? files[i].file : "";
-        if (file !== "") {
-          this.toBase64String(file, (file: File, text: string) => {
-            const type = file.type;
-            // this.renderToPlayer(text, type);
-            let notesEntity = new AttachedFile(
-              "",
-              file.name,
-              type,
-              text,
-              file.size
-            );
-            this.addAttachments(notesEntity);
-          });
-        }
-      }
-      debugger;
-      alert(`uploaded ${files.length} number of files as attachments`);
-      this.clearAttachments();
     }
-  };
-  clearAttachments = (): void => {
-    const fileList = document.getElementById("catchedfileslist") as any;
-    if (fileList) {
-      while (fileList.hasChildNodes()) {
-        fileList.removeChild(fileList.firstChild);
-      }
-    }
-    this.Files = [];
-    this.$id("watermarkdiv").style.display = "block";
-  };
-  addAttachments = (file: AttachedFile): void => {
-    debugger;
-    var notesEntity: any = {};
-    console.log(file);
-    var fileContent = file.fileContent;
-    fileContent = fileContent.substring(
-      fileContent.indexOf(",") + 1,
-      fileContent.length
+
+    const { successCount, failCount } = await this.fileUploadService.uploadFiles(
+      pendingFiles,
+      this.entityReference
     );
-    notesEntity["documentbody"] = fileContent;
-    notesEntity["filename"] = file.fileName;
-    notesEntity["filesize"] = file.fileSize;
-    notesEntity["mimetype"] = file.mimeType;
-    notesEntity["subject"] = file.fileName;
-    // notesEntity["notetext"] = "Attachments uploaded via PCF uploader";
-    notesEntity["objecttypecode"] = this.entityReference.typeName;
-    notesEntity[
-      `objectid_${this.entityReference.typeName}@odata.bind`
-    ] = `/${this.CollectionNameFromLogicalName(
-      this.entityReference.typeName
-    )}(${this.entityReference.id})`;
-    let thisRef = this;
 
-    // Invoke the Web API to creat the new record
-    this._context.webAPI.createRecord("annotation", notesEntity).then(
-      function (response: ComponentFramework.EntityReference) {
-        // Callback method for successful creation of new record
-        console.log(response);
-
-        // Get the ID of the new record created
-        notesEntity["annotationId"] = response.id;
-        notesEntity["fileContent"] = file.fileContent;
-        notesEntity["fileName"] = notesEntity["filename"];
-        //this.renderToPlayer(file.fileContent, file.mimeType);
-        console.log(`Uploaded !!${file.fileName}`);
-      },
-      function (errorResponse: any) {
-        // Error handling code here - record failed to be created
-        console.log(errorResponse);
-        alert("Unable to uploaded video!!");
-      }
-    );
-  };
-  CollectionNameFromLogicalName = (entityLogicalName: string): string => {
-    if (entityLogicalName[entityLogicalName.length - 1] != "s") {
-      return `${entityLogicalName}s`;
+    // Show summary notification
+    if (successCount > 0 && failCount === 0) {
+      this.notificationManager.show(`Successfully uploaded ${successCount} file(s)`, 'success');
+    } else if (successCount > 0 && failCount > 0) {
+      this.notificationManager.show(`Uploaded ${successCount} file(s), ${failCount} failed`, 'warning');
     } else {
-      return `${entityLogicalName}ies`;
+      this.notificationManager.show(`Failed to upload ${failCount} file(s)`, 'error');
     }
-  };
-  private toBase64String = (
-    file: File,
-    successFn: (file: File, body: string) => void
-  ) => {
-    const reader = new FileReader();
-    reader.readAsDataURL(file);
-    reader.onload = () => successFn(file, reader.result as string);
-    console.log(reader.result);
-    return reader.result;
-  };
-  private $id = (id: string): any => {
-    return document.getElementById(id);
-  };
-  //handles clearing all the uploaded files
-  private handleReset = (e: any): void => {
-    console.log("handleReset");
-    console.log(e);
-    this.clearAttachments();
-  };
+  }
 
-  private FileDragHover = (e: any): void => {
-    e.stopPropagation();
+  /**
+   * Handle reset button click
+   */
+  private handleReset(e: MouseEvent): void {
     e.preventDefault();
-    // e.target.className = e.type == "dragover" ? "hover" : "";
-    console.log("dragover", e);
-  };
-  public updateView(context: ComponentFramework.Context<IInputs>): void {
-    // Add code to update control view
+
+    if (this.fileListManager.hasUploadingFiles()) {
+      this.notificationManager.show('Cannot reset while files are uploading', 'warning');
+      return;
+    }
+
+    this.fileListManager.clearAll();
+    this.notificationManager.show('All files cleared', 'info');
+  }
+
+  public updateView(_context: ComponentFramework.Context<IInputs>): void {
+    // Context updated if needed in future
   }
 
   public getOutputs(): IOutputs {
     return {};
   }
 
-  public destroy(): void {}
+  public destroy(): void {
+    this.fileListManager.clearAll();
+  }
 }

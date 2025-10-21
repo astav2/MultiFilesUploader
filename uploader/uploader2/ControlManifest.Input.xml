@@ -1,6 +1,6 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <manifest>
-  <control namespace="dksk" constructor="uploader" version="0.0.24" display-name-key="_fileuploader" description-key="uploader description" control-type="standard" preview-image="img/preview.png">
+  <control namespace="dksk" constructor="uploader" version="0.0.24" display-name-key="_fileuploader" description-key="uploader description" control-type="standard" preview-image="assets/images/preview.png">
     <!-- property node identifies a specific, configurable piece of data that the control expects from CDS -->
     <property name="uploaderField" display-name-key="uploaderField" description-key="select this control to bring up a different look and feel of a file uploader UI" of-type="SingleLine.Text" usage="bound" required="true" />
     <!-- 
@@ -16,8 +16,8 @@
     -->
     <resources>
       <code path="index.ts" order="1" />
-      <css path="css/uploader2.css" order="1" />
-      <resx path="strings/uploader2.1033.resx" version="1.0.0" />
+      <css path="assets/styles/main.css" order="1" />
+      <resx path="assets/locales/uploader2.1033.resx" version="1.0.0" />
     </resources>
     <feature-usage>
       <uses-feature name="Utility" required="true" />

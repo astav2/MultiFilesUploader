@@ -1,1 +1,3 @@
 C:\FEDEV\PCF\uploader\Solution\uploader\obj\Release\uploader.cdsproj.CoreCompileInputs.cache
+C:\Users\Dinesh\source\repos\MultiFileUploader\MultiFilesUploader\uploader\Solution\uploader\obj\Release\uploader.cdsproj.AssemblyReference.cache
+C:\Users\Dinesh\source\repos\MultiFileUploader\MultiFilesUploader\uploader\Solution\uploader\obj\Release\uploader.cdsproj.CoreCompileInputs.cache

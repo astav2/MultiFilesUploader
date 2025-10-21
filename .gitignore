@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+package-lock.json
+
+# Build outputs
+uploader/out/
+uploader/Solution/uploader/bin/
+uploader/Solution/uploader/obj/
+*.zip
+
+# Test coverage
+coverage/
+.nyc_output/
+
+# IDE
+.vscode/
+.idea/
+*.suo
+*.user
+*.sln.docstates
+
+# OS
+.DS_Store
+Thumbs.db
+nul
+
+# Logs
+*.log
+npm-debug.log*
+uploader/Solution/uploader/obj/project.assets.json
+uploader/Solution/uploader/obj/Release/uploader.cdsproj.CoreCompileInputs.cache
+uploader/Solution/uploader/obj/uploader.cdsproj.nuget.g.targets
+uploader/Solution/uploader/obj/uploader.cdsproj.nuget.g.props
+uploader/Solution/uploader/obj/Release/uploader.cdsproj.FileListAbsolute.txt
+uploader/Solution/uploader/obj/project.assets.json
